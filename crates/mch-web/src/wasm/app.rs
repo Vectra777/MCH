@@ -219,11 +219,14 @@ fn DashboardPage(
     let max_mem_ref = NodeRef::<Input>::new();
     let java_path_ref = NodeRef::<Input>::new();
     let jvm_args_ref = NodeRef::<Input>::new();
+    let modpack_source_ref = NodeRef::<Input>::new();
+    let modpack_zip_ref = NodeRef::<Input>::new();
 
     let server_type = RwSignal::new(ServerType::Vanilla);
     let mc_version = RwSignal::new("1.21.1".to_string());
     let loader = RwSignal::new(Some(LoaderKind::Fabric));
     let loader_version = RwSignal::new(String::new());
+    let modpack_source_mode = RwSignal::new("link".to_string());
 
     let refresh = move || {
         let token = token.get();
@@ -254,6 +257,30 @@ fn DashboardPage(
         };
 
         let name = name_ref.get().map(|n| n.value()).unwrap_or_default();
+        let selected_type = server_type.get();
+        let selected_source_mode = modpack_source_mode.get();
+        let source_link = modpack_source_ref
+            .get()
+            .map(|n| n.value())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let selected_file = modpack_zip_ref
+            .get()
+            .and_then(|input| input.files())
+            .and_then(|files| files.get(0));
+
+        if selected_type == ServerType::Modpack {
+            if selected_source_mode == "link" && source_link.is_empty() {
+                error.set("Modpack source link is required".to_string());
+                return;
+            }
+            if selected_source_mode == "zip" && selected_file.is_none() {
+                error.set("Select a ZIP/MRPACK file for modpack setup".to_string());
+                return;
+            }
+        }
+
         let min_mem_mb = min_mem_ref
             .get()
             .map(|n| n.value().parse::<i64>().unwrap_or(1024))
@@ -276,14 +303,18 @@ fn DashboardPage(
 
         let req = CreateServerRequest {
             name,
-            server_type: server_type.get(),
-            mc_version: mc_version.get(),
-            loader: if server_type.get() == ServerType::Modded {
+            server_type: selected_type,
+            mc_version: if selected_type == ServerType::Modpack {
+                String::new()
+            } else {
+                mc_version.get()
+            },
+            loader: if selected_type == ServerType::Modded {
                 loader.get()
             } else {
                 None
             },
-            loader_version: if server_type.get() == ServerType::Modded {
+            loader_version: if selected_type == ServerType::Modded {
                 Some(loader_version.get())
             } else {
                 None
@@ -297,9 +328,43 @@ fn DashboardPage(
 
         let route = route;
         let servers_sig = servers;
+        let install_source_link = source_link.clone();
         spawn_local(async move {
             match api::create_server(&token, req).await {
                 Ok(server) => {
+                    if selected_type == ServerType::Modpack {
+                        let install_result = if selected_source_mode == "zip" {
+                            match selected_file {
+                                Some(file) => api::import_zip_file(&token, server.id, file).await,
+                                None => Err("Missing archive file".to_string()),
+                            }
+                        } else if looks_like_pack_url(&install_source_link) {
+                            api::import_zip_url(&token, server.id, install_source_link.clone())
+                                .await
+                        } else if install_source_link
+                            .to_ascii_lowercase()
+                            .contains("curseforge.com")
+                        {
+                            api::fetch_curseforge(&token, server.id, install_source_link.clone())
+                                .await
+                        } else {
+                            api::fetch_modrinth(
+                                &token,
+                                server.id,
+                                mch_core::ModrinthResolveRequest {
+                                    project: install_source_link.clone(),
+                                    minecraft_version: None,
+                                    loader: None,
+                                },
+                            )
+                            .await
+                        };
+
+                        if let Err(e) = install_result {
+                            error.set(format!("Server created but modpack setup failed: {e}"));
+                        }
+                    }
+
                     let mut all = servers_sig.get();
                     all.insert(
                         0,
@@ -369,6 +434,7 @@ fn DashboardPage(
                                 "vanilla" => ServerType::Vanilla,
                                 "spigot" => ServerType::Spigot,
                                 "paper" => ServerType::Paper,
+                                "modpack" => ServerType::Modpack,
                                 _ => ServerType::Modded,
                             };
                             server_type.set(ty);
@@ -377,14 +443,43 @@ fn DashboardPage(
                             <option value="spigot">"Spigot"</option>
                             <option value="paper">"Paper"</option>
                             <option value="modded">"Modded"</option>
+                            <option value="modpack">"Modpack"</option>
                         </select>
                     </label>
-                    <label>
-                        "Minecraft Version"
-                        <select on:change=move |ev| mc_version.set(event_target_value(&ev))>
-                            <For each=move || versions.get().map(|v| v.minecraft).unwrap_or_default().into_iter() key=|v| v.clone() children=move |v| view!{<option value=v.clone()>{v.clone()}</option>}/>
-                        </select>
-                    </label>
+                    <Show when=move || server_type.get() != ServerType::Modpack>
+                        <label>
+                            "Minecraft Version"
+                            <select on:change=move |ev| mc_version.set(event_target_value(&ev))>
+                                <For each=move || versions.get().map(|v| v.minecraft).unwrap_or_default().into_iter() key=|v| v.clone() children=move |v| view!{<option value=v.clone()>{v.clone()}</option>}/>
+                            </select>
+                        </label>
+                    </Show>
+
+                    <Show when=move || server_type.get() == ServerType::Modpack>
+                        <label>
+                            "Modpack Source"
+                            <select on:change=move |ev| modpack_source_mode.set(event_target_value(&ev))>
+                                <option value="link">"Link (Modrinth / CurseForge / ZIP or MRPACK URL)"</option>
+                                <option value="zip">"ZIP/MRPACK Upload"</option>
+                            </select>
+                        </label>
+                        <Show when=move || modpack_source_mode.get() == "link">
+                            <label>
+                                "Link"
+                                <input node_ref=modpack_source_ref placeholder="https://..."/>
+                            </label>
+                        </Show>
+                        <Show when=move || modpack_source_mode.get() == "zip">
+                            <label>
+                                "ZIP/MRPACK File"
+                                <input
+                                    node_ref=modpack_zip_ref
+                                    type="file"
+                                    accept=".zip,.mrpack,application/zip,application/x-modrinth-modpack+zip"
+                                />
+                            </label>
+                        </Show>
+                    </Show>
 
                     <Show when=move || server_type.get() == ServerType::Modded>
                         <label>
@@ -437,6 +532,10 @@ fn ServerPage(
     let filter = RwSignal::new("ALL".to_string());
     let metrics = RwSignal::new(Vec::<MetricPoint>::new());
     let graph_metric = RwSignal::new("players".to_string());
+    let config_text = RwSignal::new(String::new());
+    let info = RwSignal::new(String::new());
+    let config_saving = RwSignal::new(false);
+    let delete_busy = RwSignal::new(false);
 
     let load = move || {
         let Some(token) = token.get() else {
@@ -445,7 +544,9 @@ fn ServerPage(
         };
         let server_sig = server;
         let metrics_sig = metrics;
+        let config_sig = config_text;
         let error = error;
+        let info = info;
 
         let token_for_http = token.clone();
         spawn_local(async move {
@@ -457,6 +558,11 @@ fn ServerPage(
                 Ok(points) => metrics_sig.set(points),
                 Err(e) => error.set(e),
             }
+            match api::get_server_properties(&token_for_http, server_id).await {
+                Ok(content) => config_sig.set(content),
+                Err(e) => error.set(e),
+            }
+            info.set(String::new());
         });
 
         connect_ws(token, server_id, console, metrics, server, error);
@@ -470,6 +576,8 @@ fn ServerPage(
         spawn_local(async move {
             if let Err(e) = api::server_action(&token, server_id, act).await {
                 error.set(e);
+            } else {
+                info.set(format!("{act} requested"));
             }
         });
     };
@@ -491,6 +599,56 @@ fn ServerPage(
         spawn_local(async move {
             if let Err(e) = api::send_command(&token, server_id, cmd).await {
                 error.set(e);
+            } else {
+                info.set("command sent".to_string());
+            }
+        });
+    };
+
+    let save_config = move |ev: SubmitEvent| {
+        ev.prevent_default();
+        let Some(token) = token.get() else {
+            route.set(Route::Login);
+            return;
+        };
+
+        config_saving.set(true);
+        let body = config_text.get();
+        spawn_local(async move {
+            match api::update_server_properties(&token, server_id, body).await {
+                Ok(resp) => info.set(resp.message),
+                Err(e) => error.set(e),
+            }
+            config_saving.set(false);
+        });
+    };
+
+    let delete_server = move |_| {
+        let Some(token) = token.get() else {
+            route.set(Route::Login);
+            return;
+        };
+
+        let confirmed = web_sys::window()
+            .and_then(|w| {
+                w.confirm_with_message(
+                    "Delete this server and all associated files (including backups)?",
+                )
+                .ok()
+            })
+            .unwrap_or(false);
+        if !confirmed {
+            return;
+        }
+
+        delete_busy.set(true);
+        spawn_local(async move {
+            match api::delete_server(&token, server_id).await {
+                Ok(_) => route.set(Route::Dashboard),
+                Err(e) => {
+                    delete_busy.set(false);
+                    error.set(e);
+                }
             }
         });
     };
@@ -507,6 +665,9 @@ fn ServerPage(
     view! {
         <div class="stack gap-lg">
             <button class="btn ghost" on:click=move |_| route.set(Route::Dashboard)>"<- Back"</button>
+            <Show when=move || !info.get().is_empty()>
+                <div class="banner info">{move || info.get()}</div>
+            </Show>
             <section class="card">
                 <Show when=move || server.get().is_some() fallback=move || view!{<p>"Loading server..."</p>}>
                     {move || {
@@ -584,6 +745,37 @@ fn ServerPage(
                     <input node_ref=command_ref class="grow" placeholder="Type command, e.g. say hello"/>
                     <button class="btn primary">"Send"</button>
                 </form>
+            </section>
+
+            <section class="card">
+                <h3>"Server Config (server.properties)"</h3>
+                <form class="stack" on:submit=save_config>
+                    <textarea
+                        class="config-editor"
+                        rows="14"
+                        prop:value=move || config_text.get()
+                        on:input=move |ev| config_text.set(event_target_value(&ev))
+                        placeholder="motd=My Server&#10;max-players=20&#10;..."
+                    ></textarea>
+                    <div class="toolbar wrap">
+                        <button class="btn primary" disabled=move || config_saving.get()>
+                            {move || if config_saving.get() { "Saving..." } else { "Save Config" }}
+                        </button>
+                        <span class="muted">
+                            "Changes apply on next restart unless the server reloads properties at runtime."
+                        </span>
+                    </div>
+                </form>
+            </section>
+
+            <section class="card">
+                <h3>"Danger Zone"</h3>
+                <p class="muted">
+                    "Delete this server, its world/files, and its backups. This cannot be undone."
+                </p>
+                <button class="btn danger" on:click=delete_server disabled=move || delete_busy.get()>
+                    {move || if delete_busy.get() { "Deleting..." } else { "Delete Server" }}
+                </button>
             </section>
         </div>
     }
@@ -688,12 +880,28 @@ fn event_target_value(ev: &web_sys::Event) -> String {
         })
         .or_else(|| {
             ev.target().and_then(|t| {
+                t.dyn_into::<web_sys::HtmlTextAreaElement>()
+                    .ok()
+                    .map(|e| e.value())
+            })
+        })
+        .or_else(|| {
+            ev.target().and_then(|t| {
                 t.dyn_into::<web_sys::HtmlSelectElement>()
                     .ok()
                     .map(|e| e.value())
             })
         })
         .unwrap_or_default()
+}
+
+fn looks_like_pack_url(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    lower.ends_with(".zip")
+        || lower.contains(".zip?")
+        || lower.ends_with(".mrpack")
+        || lower.contains(".mrpack?")
+        || (lower.contains("download") && lower.contains("file"))
 }
 
 fn java_hint(mc_version: &str) -> String {
@@ -857,14 +1065,19 @@ body {
 .wrap { flex-wrap: wrap; }
 .grow { flex: 1; }
 label { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.95rem; }
-input, select, button {
+input, select, textarea, button {
   border-radius: 10px;
   border: 1px solid var(--line);
   background: white;
   color: #1f2e26;
   padding: 0.55rem 0.65rem;
 }
-.theme-dark input, .theme-dark select { background: #f6f9f7; }
+.theme-dark input, .theme-dark select, .theme-dark textarea { background: #f6f9f7; }
+.config-editor {
+  resize: vertical;
+  min-height: 220px;
+  font-family: "IBM Plex Mono", "Fira Code", monospace;
+}
 .btn { cursor: pointer; font-weight: 600; }
 .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 .btn.ghost { background: transparent; color: var(--ink); }
@@ -891,6 +1104,13 @@ input, select, button {
   border-radius: 10px;
   padding: 0.55rem 0.7rem;
   margin-bottom: 0.8rem;
+}
+.banner.info {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: 10px;
+  padding: 0.55rem 0.7rem;
+  margin-top: 0.6rem;
 }
 .stats-row {
   display: grid;

@@ -124,6 +124,7 @@ fn parse_server_type(input: &str) -> AppResult<ServerType> {
         "spigot" => Ok(ServerType::Spigot),
         "paper" => Ok(ServerType::Paper),
         "modded" => Ok(ServerType::Modded),
+        "modpack" => Ok(ServerType::Modpack),
         other => Err(AppError::internal(format!("invalid server_type: {other}"))),
     }
 }
@@ -264,6 +265,31 @@ pub async fn get_server(pool: &SqlitePool, id: i64) -> AppResult<Option<ServerDe
         })
     })
     .transpose()
+}
+
+pub async fn delete_server(pool: &SqlitePool, id: i64) -> AppResult<bool> {
+    let mut tx = pool.begin().await.map_err(AppError::internal)?;
+
+    // Keep deletion robust even if SQLite foreign_keys pragma is disabled.
+    sqlx::query("DELETE FROM metrics WHERE server_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+    sqlx::query("DELETE FROM player_stats WHERE server_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+
+    let done = sqlx::query("DELETE FROM servers WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::internal)?;
+
+    tx.commit().await.map_err(AppError::internal)?;
+    Ok(done.rows_affected() > 0)
 }
 
 pub async fn set_server_state(

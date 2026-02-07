@@ -1,0 +1,19 @@
+services:
+  mch:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: mch:latest
+    container_name: mch
+    restart: unless-stopped
+    environment:
+      MCH_BIND: 0.0.0.0:3030
+      MCH_DATA_DIR: /app/data
+      MCH_WEB_DIST: /app/web-dist
+      MCH_JWT_SECRET: change-this-in-production
+      RUST_LOG: mch=info,mchd=info
+    ports:
+      - "3030:3030"
+      - "25565-25585:25565-25585"
+    volumes:
+      - ./data:/app/data

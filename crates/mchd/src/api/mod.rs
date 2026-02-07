@@ -1,9 +1,9 @@
-use std::{collections::HashMap, net::SocketAddr, path::PathBuf};
+use std::{collections::HashMap, io::Write, net::SocketAddr, path::PathBuf, time::Duration};
 
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        ConnectInfo, Extension, Multipart, Path, Query, State,
+        ConnectInfo, DefaultBodyLimit, Extension, Multipart, Path, Query, State,
     },
     http::{HeaderMap, StatusCode},
     middleware,
@@ -14,9 +14,10 @@ use axum::{
 use chrono::Utc;
 use mch_core::{
     ActionResponse, AuditLogResponse, BootstrapStatusResponse, CommandRequest, CreateAdminRequest,
-    CreateServerRequest, ListServersResponse, LoginRequest, LoginResponse, MetricsResponse,
-    ModrinthResolveRequest, ServerDetails, SessionResponse, StateChangeEvent, UpdateServerRequest,
-    UserSummary, VersionsResponse, WsServerEvent,
+    CreateServerRequest, CurseForgeInstallRequest, ImportZipUrlRequest, ListServersResponse,
+    LoginRequest, LoginResponse, MetricsResponse, ModrinthResolveRequest, ServerConfigText,
+    ServerDetails, SessionResponse, StateChangeEvent, UpdateServerRequest, UserSummary,
+    VersionsResponse, WsServerEvent,
 };
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::warn;
@@ -26,7 +27,7 @@ use crate::{
     db,
     error::{AppError, AppResult},
     modpack,
-    security::{safe_join, safe_server_slug},
+    security::{ensure_within, safe_join, safe_server_slug},
     AppState,
 };
 
@@ -45,7 +46,14 @@ pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/api/auth/session", get(session))
         .route("/api/servers", get(list_servers).post(create_server))
-        .route("/api/servers/{id}", get(get_server).patch(update_server))
+        .route(
+            "/api/servers/{id}",
+            get(get_server).patch(update_server).delete(delete_server),
+        )
+        .route(
+            "/api/servers/{id}/config/server-properties",
+            get(get_server_properties).put(update_server_properties),
+        )
         .route("/api/servers/{id}/start", post(start_server))
         .route("/api/servers/{id}/stop", post(stop_server))
         .route("/api/servers/{id}/restart", post(restart_server))
@@ -53,9 +61,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/servers/{id}/command", post(send_command))
         .route("/api/servers/{id}/metrics", get(metrics))
         .route("/api/servers/{id}/players", get(players))
-        .route("/api/servers/{id}/import/zip", post(import_zip))
+        .route(
+            "/api/servers/{id}/import/zip",
+            post(import_zip).layer(DefaultBodyLimit::max(2 * 1024 * 1024 * 1024)),
+        )
+        .route("/api/servers/{id}/import/url", post(import_zip_url))
         .route("/api/servers/{id}/modrinth/resolve", post(resolve_modrinth))
         .route("/api/servers/{id}/modrinth/fetch", post(fetch_modrinth))
+        .route("/api/servers/{id}/curseforge/fetch", post(fetch_curseforge))
         .route(
             "/api/servers/{id}/backup",
             post(create_backup).get(list_backups),
@@ -191,6 +204,29 @@ async fn list_servers(State(state): State<AppState>) -> AppResult<Json<ListServe
     Ok(Json(ListServersResponse { servers }))
 }
 
+fn ensure_managed_server_root(state: &AppState, root_dir: &str) -> AppResult<PathBuf> {
+    let root = PathBuf::from(root_dir);
+    let root = if root.is_absolute() {
+        root
+    } else {
+        state.cfg.normalize_path(root)
+    };
+
+    if root.exists() {
+        ensure_within(&state.cfg.servers_dir(), &root)?;
+        return Ok(root);
+    }
+
+    let Some(parent) = root.parent() else {
+        return Err(AppError::BadRequest("invalid server root dir".to_string()));
+    };
+    if !parent.exists() {
+        return Err(AppError::BadRequest("invalid server root dir".to_string()));
+    }
+    ensure_within(&state.cfg.servers_dir(), parent)?;
+    Ok(root)
+}
+
 async fn create_server(
     State(state): State<AppState>,
     Extension(user): Extension<AuthUser>,
@@ -261,6 +297,119 @@ async fn update_server(
         .await;
 
     Ok(Json(updated))
+}
+
+async fn get_server_properties(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<ServerConfigText>> {
+    let server = db::get_server(&state.pool, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let server_root = ensure_managed_server_root(&state, &server.root_dir)?;
+    let properties_path = safe_join(&server_root, PathBuf::from("server.properties").as_path())?;
+
+    let content = if properties_path.exists() {
+        std::fs::read_to_string(&properties_path).map_err(AppError::internal)?
+    } else {
+        String::new()
+    };
+    Ok(Json(ServerConfigText { content }))
+}
+
+async fn update_server_properties(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    Path(id): Path<i64>,
+    Json(req): Json<ServerConfigText>,
+) -> AppResult<Json<ActionResponse>> {
+    if req.content.len() > 1_000_000 {
+        return Err(AppError::BadRequest(
+            "server.properties content too large".to_string(),
+        ));
+    }
+    if req.content.contains('\0') {
+        return Err(AppError::BadRequest(
+            "server.properties cannot contain null bytes".to_string(),
+        ));
+    }
+
+    let server = db::get_server(&state.pool, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let server_root = ensure_managed_server_root(&state, &server.root_dir)?;
+    std::fs::create_dir_all(&server_root).map_err(AppError::internal)?;
+    let properties_path = safe_join(&server_root, PathBuf::from("server.properties").as_path())?;
+    std::fs::write(&properties_path, req.content.as_bytes()).map_err(AppError::internal)?;
+
+    state
+        .audit(
+            Some(user.id),
+            "server_properties_updated",
+            "server",
+            &format!("id={id}"),
+        )
+        .await;
+
+    Ok(Json(ActionResponse {
+        ok: true,
+        message: "server.properties saved".to_string(),
+    }))
+}
+
+async fn delete_server(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<ActionResponse>> {
+    let server = db::get_server(&state.pool, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    if state.supervisor.is_running(id) {
+        state.supervisor.kill(id).await?;
+        for _ in 0..30 {
+            if !state.supervisor.is_running(id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if state.supervisor.is_running(id) {
+            return Err(AppError::Conflict(
+                "server process did not exit in time".to_string(),
+            ));
+        }
+    }
+
+    let server_root = ensure_managed_server_root(&state, &server.root_dir)?;
+    if server_root.exists() {
+        std::fs::remove_dir_all(&server_root).map_err(AppError::internal)?;
+    }
+
+    let backup_dir = state.cfg.backups_dir().join(id.to_string());
+    if backup_dir.exists() {
+        ensure_within(&state.cfg.backups_dir(), &backup_dir)?;
+        std::fs::remove_dir_all(&backup_dir).map_err(AppError::internal)?;
+    }
+
+    let deleted = db::delete_server(&state.pool, id).await?;
+    if !deleted {
+        return Err(AppError::NotFound);
+    }
+
+    state
+        .audit(
+            Some(user.id),
+            "server_deleted",
+            "server",
+            &format!("id={id} name={}", server.name),
+        )
+        .await;
+
+    Ok(Json(ActionResponse {
+        ok: true,
+        message: "server deleted".to_string(),
+    }))
 }
 
 async fn start_server(
@@ -392,21 +541,44 @@ async fn import_zip(
     Path(id): Path<i64>,
     mut multipart: Multipart,
 ) -> AppResult<Json<ActionResponse>> {
+    const MAX_ZIP_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
     let server = db::get_server(&state.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;
 
-    let mut archive: Option<Vec<u8>> = None;
-    while let Some(field) = multipart.next_field().await.map_err(AppError::internal)? {
+    let mut imported = false;
+    while let Some(mut field) = multipart.next_field().await.map_err(AppError::internal)? {
         if field.name() == Some("file") {
-            archive = Some(field.bytes().await.map_err(AppError::internal)?.to_vec());
+            let mut tmp =
+                tempfile::NamedTempFile::new_in(state.cfg.tmp_dir()).map_err(AppError::internal)?;
+            let mut total = 0usize;
+            while let Some(chunk) = field.chunk().await.map_err(AppError::internal)? {
+                total = total.saturating_add(chunk.len());
+                if total > MAX_ZIP_BYTES {
+                    return Err(AppError::BadRequest(
+                        "Zip file is too large (max 2 GiB)".to_string(),
+                    ));
+                }
+                tmp.write_all(&chunk).map_err(AppError::internal)?;
+            }
+            tmp.flush().map_err(AppError::internal)?;
+            modpack::import_zip_file(
+                &state.http,
+                PathBuf::from(&server.root_dir).as_path(),
+                tmp.path(),
+            )
+            .await?;
+            imported = true;
             break;
         }
     }
 
-    let bytes = archive
-        .ok_or_else(|| AppError::BadRequest("multipart field 'file' is required".to_string()))?;
-    modpack::import_zip_bytes(PathBuf::from(&server.root_dir).as_path(), &bytes)?;
+    if !imported {
+        return Err(AppError::BadRequest(
+            "multipart field 'file' is required".to_string(),
+        ));
+    }
 
     state
         .audit(
@@ -419,7 +591,39 @@ async fn import_zip(
 
     Ok(Json(ActionResponse {
         ok: true,
-        message: "zip imported".to_string(),
+        message: "archive imported".to_string(),
+    }))
+}
+
+async fn import_zip_url(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    Path(id): Path<i64>,
+    Json(req): Json<ImportZipUrlRequest>,
+) -> AppResult<Json<ActionResponse>> {
+    let server = db::get_server(&state.pool, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    let msg = modpack::import_zip_from_url(
+        &state.http,
+        PathBuf::from(&server.root_dir).as_path(),
+        &req.url,
+    )
+    .await?;
+
+    state
+        .audit(
+            Some(user.id),
+            "server_zip_import_url",
+            "server",
+            &format!("id={id}"),
+        )
+        .await;
+
+    Ok(Json(ActionResponse {
+        ok: true,
+        message: msg,
     }))
 }
 
@@ -455,6 +659,38 @@ async fn fetch_modrinth(
             "server_modrinth_fetch",
             "server",
             &format!("id={id} project={}", req.project),
+        )
+        .await;
+
+    Ok(Json(ActionResponse {
+        ok: true,
+        message: msg,
+    }))
+}
+
+async fn fetch_curseforge(
+    State(state): State<AppState>,
+    Extension(user): Extension<AuthUser>,
+    Path(id): Path<i64>,
+    Json(req): Json<CurseForgeInstallRequest>,
+) -> AppResult<Json<ActionResponse>> {
+    let server = db::get_server(&state.pool, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    let msg = modpack::fetch_and_install_curseforge(
+        &state.http,
+        PathBuf::from(&server.root_dir).as_path(),
+        &req.source,
+    )
+    .await?;
+
+    state
+        .audit(
+            Some(user.id),
+            "server_curseforge_fetch",
+            "server",
+            &format!("id={id} source={}", req.source),
         )
         .await;
 

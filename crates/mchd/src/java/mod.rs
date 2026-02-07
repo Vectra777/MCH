@@ -31,6 +31,10 @@ struct AdoptiumPackage {
 
 pub async fn resolve_java_binary(cfg: &AppConfig, mc_version: &str) -> AppResult<PathBuf> {
     let major = recommended_java_major(mc_version);
+    resolve_java_binary_major(cfg, major).await
+}
+
+pub async fn resolve_java_binary_major(cfg: &AppConfig, major: u32) -> AppResult<PathBuf> {
     let java_dir = cfg.data_dir.join("java").join(major.to_string());
 
     if let Some(path) = find_java_binary(&java_dir) {

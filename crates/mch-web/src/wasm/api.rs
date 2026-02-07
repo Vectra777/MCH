@@ -1,11 +1,12 @@
 use gloo_net::http::{Request, RequestBuilder};
 use mch_core::{
-    ActionResponse, BootstrapStatusResponse, CommandRequest, CreateAdminRequest,
-    CreateServerRequest, ListServersResponse, LoginRequest, LoginResponse, MetricPoint,
-    MetricsResponse, ModrinthProject, ModrinthResolveRequest, ServerDetails, SessionResponse,
-    VersionsResponse,
+    ActionResponse, ApiErrorBody, BootstrapStatusResponse, CommandRequest, CreateAdminRequest,
+    CreateServerRequest, CurseForgeInstallRequest, ImportZipUrlRequest, ListServersResponse,
+    LoginRequest, LoginResponse, MetricPoint, MetricsResponse, ModrinthProject,
+    ModrinthResolveRequest, ServerConfigText, ServerDetails, SessionResponse, VersionsResponse,
 };
 use serde::de::DeserializeOwned;
+use web_sys::{File, FormData};
 
 fn token_header(req: RequestBuilder, token: &str) -> RequestBuilder {
     req.header("Authorization", &format!("Bearer {token}"))
@@ -17,6 +18,9 @@ async fn parse_json<T: DeserializeOwned>(resp: gloo_net::http::Response) -> Resu
             .text()
             .await
             .unwrap_or_else(|_| "request failed".to_string());
+        if let Ok(body) = serde_json::from_str::<ApiErrorBody>(&text) {
+            return Err(body.message);
+        }
         return Err(text);
     }
     resp.json::<T>().await.map_err(|e| e.to_string())
@@ -98,6 +102,44 @@ pub async fn create_server(token: &str, req: CreateServerRequest) -> Result<Serv
     parse_json(resp).await
 }
 
+pub async fn get_server_properties(token: &str, id: i64) -> Result<String, String> {
+    let resp = token_header(
+        Request::get(&format!("/api/servers/{id}/config/server-properties")),
+        token,
+    )
+    .send()
+    .await
+    .map_err(|e| e.to_string())?;
+    let body: ServerConfigText = parse_json(resp).await?;
+    Ok(body.content)
+}
+
+pub async fn update_server_properties(
+    token: &str,
+    id: i64,
+    content: String,
+) -> Result<ActionResponse, String> {
+    let req = ServerConfigText { content };
+    let resp = token_header(
+        Request::put(&format!("/api/servers/{id}/config/server-properties")),
+        token,
+    )
+    .json(&req)
+    .map_err(|e| e.to_string())?
+    .send()
+    .await
+    .map_err(|e| e.to_string())?;
+    parse_json(resp).await
+}
+
+pub async fn delete_server(token: &str, id: i64) -> Result<ActionResponse, String> {
+    let resp = token_header(Request::delete(&format!("/api/servers/{id}")), token)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    parse_json(resp).await
+}
+
 pub async fn server_action(token: &str, id: i64, action: &str) -> Result<ActionResponse, String> {
     let resp = token_header(Request::post(&format!("/api/servers/{id}/{action}")), token)
         .send()
@@ -143,5 +185,70 @@ pub async fn resolve_modrinth(
     .send()
     .await
     .map_err(|e| e.to_string())?;
+    parse_json(resp).await
+}
+
+pub async fn fetch_modrinth(
+    token: &str,
+    id: i64,
+    req: ModrinthResolveRequest,
+) -> Result<ActionResponse, String> {
+    let resp = token_header(
+        Request::post(&format!("/api/servers/{id}/modrinth/fetch")),
+        token,
+    )
+    .json(&req)
+    .map_err(|e| e.to_string())?
+    .send()
+    .await
+    .map_err(|e| e.to_string())?;
+    parse_json(resp).await
+}
+
+pub async fn import_zip_url(token: &str, id: i64, url: String) -> Result<ActionResponse, String> {
+    let req = ImportZipUrlRequest { url };
+    let resp = token_header(
+        Request::post(&format!("/api/servers/{id}/import/url")),
+        token,
+    )
+    .json(&req)
+    .map_err(|e| e.to_string())?
+    .send()
+    .await
+    .map_err(|e| e.to_string())?;
+    parse_json(resp).await
+}
+
+pub async fn fetch_curseforge(
+    token: &str,
+    id: i64,
+    source: String,
+) -> Result<ActionResponse, String> {
+    let req = CurseForgeInstallRequest { source };
+    let resp = token_header(
+        Request::post(&format!("/api/servers/{id}/curseforge/fetch")),
+        token,
+    )
+    .json(&req)
+    .map_err(|e| e.to_string())?
+    .send()
+    .await
+    .map_err(|e| e.to_string())?;
+    parse_json(resp).await
+}
+
+pub async fn import_zip_file(token: &str, id: i64, file: File) -> Result<ActionResponse, String> {
+    let form = FormData::new().map_err(|_| "failed to create form data".to_string())?;
+    form.append_with_blob("file", &file)
+        .map_err(|_| "failed to append file".to_string())?;
+
+    let req = token_header(
+        Request::post(&format!("/api/servers/{id}/import/zip")),
+        token,
+    )
+    .body(form)
+    .map_err(|e| e.to_string())?;
+
+    let resp = req.send().await.map_err(|e| e.to_string())?;
     parse_json(resp).await
 }

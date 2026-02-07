@@ -16,6 +16,9 @@ Base path: `/api`
 - `POST /servers`
 - `GET /servers/{id}`
 - `PATCH /servers/{id}`
+- `DELETE /servers/{id}` (deletes server row + server files + backups)
+- `GET /servers/{id}/config/server-properties`
+- `PUT /servers/{id}/config/server-properties` (`{ "content": "<server.properties text>" }`)
 - `POST /servers/{id}/start`
 - `POST /servers/{id}/stop`
 - `POST /servers/{id}/restart`
@@ -23,9 +26,11 @@ Base path: `/api`
 - `POST /servers/{id}/command`
 - `GET /servers/{id}/metrics?minutes=60`
 - `GET /servers/{id}/players`
-- `POST /servers/{id}/import/zip` (multipart field `file`)
+- `POST /servers/{id}/import/zip` (multipart field `file`, supports `.zip` and `.mrpack`)
+- `POST /servers/{id}/import/url` (`{ "url": "https://.../server-pack.zip|.mrpack" }`)
 - `POST /servers/{id}/modrinth/resolve`
 - `POST /servers/{id}/modrinth/fetch`
+- `POST /servers/{id}/curseforge/fetch` (`{ "source": "<curseforge-link-or-zip-url>" }`)
 - `POST /servers/{id}/backup`
 - `GET /servers/{id}/backup`
 - `POST /servers/{id}/restore/{name}`

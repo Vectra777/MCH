@@ -80,6 +80,10 @@ impl Supervisor {
             .collect()
     }
 
+    pub fn is_running(&self, server_id: i64) -> bool {
+        self.running.lock().contains_key(&server_id)
+    }
+
     fn sender(&self, server_id: i64) -> broadcast::Sender<WsServerEvent> {
         if let Some(tx) = self.broadcast_by_server.lock().get(&server_id).cloned() {
             return tx;
@@ -132,13 +136,24 @@ impl Supervisor {
         {
             custom
         } else {
-            java::resolve_java_binary(&self.cfg, &server.mc_version)
-                .await?
-                .to_string_lossy()
-                .to_string()
+            let inferred_modpack_major = if server.server_type == mch_core::ServerType::Modpack {
+                provisioning::infer_modpack_java_major(PathBuf::from(&server.root_dir).as_path())
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+
+            let java_path = if let Some(major) = inferred_modpack_major {
+                java::resolve_java_binary_major(&self.cfg, major).await?
+            } else {
+                java::resolve_java_binary(&self.cfg, &server.mc_version).await?
+            };
+
+            java_path.to_string_lossy().to_string()
         };
 
-        provisioning::ensure_server_runtime_files(&server, &java_cmd).await?;
+        let launch = provisioning::ensure_server_runtime_files(&server, &java_cmd).await?;
 
         let mut cmd = Command::new(java_cmd);
         cmd.current_dir(&server.root_dir)
@@ -146,16 +161,44 @@ impl Supervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        cmd.arg(format!("-Xms{}M", server.min_mem_mb));
-        cmd.arg(format!("-Xmx{}M", server.max_mem_mb));
-
         if let Some(args) = &server.jvm_args {
             for token in args.split_whitespace() {
                 cmd.arg(token);
             }
         }
 
-        cmd.arg("-jar").arg("server.jar").arg("nogui");
+        match launch {
+            provisioning::LaunchSpec::Jar {
+                jar,
+                jvm_args,
+                args,
+                skip_default_memory,
+            } => {
+                if !skip_default_memory {
+                    cmd.arg(format!("-Xms{}M", server.min_mem_mb));
+                    cmd.arg(format!("-Xmx{}M", server.max_mem_mb));
+                }
+                for arg in jvm_args {
+                    cmd.arg(arg);
+                }
+                cmd.arg("-jar").arg(jar);
+                for arg in args {
+                    cmd.arg(arg);
+                }
+            }
+            provisioning::LaunchSpec::RawArgs {
+                args,
+                skip_default_memory,
+            } => {
+                if !skip_default_memory {
+                    cmd.arg(format!("-Xms{}M", server.min_mem_mb));
+                    cmd.arg(format!("-Xmx{}M", server.max_mem_mb));
+                }
+                for arg in args {
+                    cmd.arg(arg);
+                }
+            }
+        }
 
         let mut child = cmd
             .spawn()

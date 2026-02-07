@@ -39,7 +39,7 @@ pub fn validate_server_request(req: &CreateServerRequest) -> Result<(), String> 
         }
         _ => {
             if req.loader.is_some() || req.loader_version.is_some() {
-                return Err("Loader values are only valid for modded servers".to_string());
+                return Err("Loader values are only valid for modded type servers".to_string());
             }
         }
     }
@@ -73,5 +73,22 @@ mod tests {
             eula_accepted: true,
         };
         assert!(validate_server_request(&req).is_err());
+    }
+
+    #[test]
+    fn modpack_without_loader_is_valid() {
+        let req = CreateServerRequest {
+            name: "pack".into(),
+            server_type: ServerType::Modpack,
+            mc_version: "1.21.4".into(),
+            loader: None,
+            loader_version: None,
+            java_path: None,
+            min_mem_mb: 2048,
+            max_mem_mb: 4096,
+            jvm_args: None,
+            eula_accepted: true,
+        };
+        assert!(validate_server_request(&req).is_ok());
     }
 }

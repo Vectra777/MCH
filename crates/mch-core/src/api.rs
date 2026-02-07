@@ -74,6 +74,11 @@ pub struct ActionResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerConfigText {
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VersionsResponse {
     pub minecraft: Vec<String>,
     pub loaders: Vec<LoaderCatalog>,
@@ -91,6 +96,16 @@ pub struct ModrinthResolveRequest {
     pub project: String,
     pub minecraft_version: Option<String>,
     pub loader: Option<LoaderKind>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportZipUrlRequest {
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CurseForgeInstallRequest {
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

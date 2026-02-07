@@ -9,6 +9,7 @@ pub enum ServerType {
     Spigot,
     Paper,
     Modded,
+    Modpack,
 }
 
 impl Display for ServerType {
@@ -18,6 +19,7 @@ impl Display for ServerType {
             Self::Spigot => "spigot",
             Self::Paper => "paper",
             Self::Modded => "modded",
+            Self::Modpack => "modpack",
         };
         f.write_str(value)
     }

@@ -141,6 +141,7 @@ fn parse_server_type(v: &str) -> anyhow::Result<ServerType> {
         "spigot" => Ok(ServerType::Spigot),
         "paper" => Ok(ServerType::Paper),
         "modded" => Ok(ServerType::Modded),
+        "modpack" => Ok(ServerType::Modpack),
         _ => anyhow::bail!("invalid server type: {v}"),
     }
 }
