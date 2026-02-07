@@ -1,0 +1,52 @@
+[package]
+name = "mchd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "mchd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mchd"
+path = "src/main.rs"
+
+[dependencies]
+mch-core = { path = "../mch-core" }
+anyhow.workspace = true
+argon2.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+config.workspace = true
+futures.workspace = true
+http.workspace = true
+jsonwebtoken.workspace = true
+once_cell.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+sysinfo.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+zip.workspace = true
+tar.workspace = true
+url.workspace = true
+flate2.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
