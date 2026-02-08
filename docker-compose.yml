@@ -3,9 +3,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        WASM_BINDGEN_DISABLE_REF_TYPES: "1"
     image: mch:latest
     container_name: mch
     restart: unless-stopped
+    user: "0:0"
     environment:
       MCH_BIND: 0.0.0.0:3030
       MCH_DATA_DIR: /app/data
@@ -16,4 +19,7 @@ services:
       - "3030:3030"
       - "25565-25585:25565-25585"
     volumes:
-      - ./data:/app/data
+      - mch-data:/app/data
+
+volumes:
+  mch-data:
