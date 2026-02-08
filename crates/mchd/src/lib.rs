@@ -9,6 +9,7 @@ pub mod metrics;
 pub mod modpack;
 pub mod provisioning;
 pub mod security;
+pub mod server_props;
 pub mod supervisor;
 
 use std::{net::SocketAddr, time::Duration};

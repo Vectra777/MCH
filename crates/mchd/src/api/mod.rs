@@ -24,11 +24,12 @@ use tracing::warn;
 
 use crate::{
     auth::{self, AuthUser},
+    config::AppConfig,
     db,
     error::{AppError, AppResult},
     modpack,
     security::{ensure_within, safe_join, safe_server_slug},
-    AppState,
+    server_props, AppState,
 };
 
 pub fn router(state: AppState) -> Router {
@@ -200,8 +201,51 @@ async fn catalog_versions(State(state): State<AppState>) -> Json<VersionsRespons
 }
 
 async fn list_servers(State(state): State<AppState>) -> AppResult<Json<ListServersResponse>> {
-    let servers = db::list_servers(&state.pool).await?;
+    let servers = db::list_servers(&state.pool)
+        .await?
+        .into_iter()
+        .map(|s| decorate_summary(&state.cfg, s))
+        .collect();
     Ok(Json(ListServersResponse { servers }))
+}
+
+fn decorate_summary(
+    cfg: &AppConfig,
+    mut summary: mch_core::ServerSummary,
+) -> mch_core::ServerSummary {
+    if let Ok(port) = u16::try_from(summary.server_port) {
+        summary.public_connect_addr = cfg.public_connect_addr(port);
+    } else {
+        summary.public_connect_addr = None;
+    }
+    summary
+}
+
+fn decorate_details(cfg: &AppConfig, mut details: ServerDetails) -> ServerDetails {
+    if let Ok(port) = u16::try_from(details.server_port) {
+        details.public_connect_addr = cfg.public_connect_addr(port);
+    } else {
+        details.public_connect_addr = None;
+    }
+    details
+}
+
+async fn allocate_server_port(state: &AppState) -> AppResult<u16> {
+    let used = db::used_server_ports(&state.pool).await?;
+    let start = state.cfg.server_port_start.min(state.cfg.server_port_end);
+    let end = state.cfg.server_port_start.max(state.cfg.server_port_end);
+    for port in start..=end {
+        if used.contains(&port) {
+            continue;
+        }
+        if std::net::TcpListener::bind(("0.0.0.0", port)).is_ok() {
+            return Ok(port);
+        }
+    }
+
+    Err(AppError::Conflict(format!(
+        "No available server ports in range {start}-{end}. Adjust MCH_SERVER_PORT_START/MCH_SERVER_PORT_END."
+    )))
 }
 
 fn ensure_managed_server_root(state: &AppState, root_dir: &str) -> AppResult<PathBuf> {
@@ -247,13 +291,17 @@ async fn create_server(
         .join(format!("{}-{}", slug, Utc::now().timestamp()));
     std::fs::create_dir_all(&root).map_err(AppError::internal)?;
 
-    let details = db::insert_server(&state.pool, &req, &root.to_string_lossy()).await?;
+    let server_port = allocate_server_port(&state).await?;
+    server_props::ensure_server_port(&root, server_port)?;
+    let details =
+        db::insert_server(&state.pool, &req, &root.to_string_lossy(), server_port).await?;
+    let details = decorate_details(&state.cfg, details);
     state
         .audit(
             Some(user.id),
             "server_created",
             "server",
-            &format!("id={} name={}", details.id, details.name),
+            &format!("id={} name={} port={server_port}", details.id, details.name),
         )
         .await;
 
@@ -267,7 +315,7 @@ async fn get_server(
     let server = db::get_server(&state.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;
-    Ok(Json(server))
+    Ok(Json(decorate_details(&state.cfg, server)))
 }
 
 async fn update_server(
@@ -296,7 +344,7 @@ async fn update_server(
         )
         .await;
 
-    Ok(Json(updated))
+    Ok(Json(decorate_details(&state.cfg, updated)))
 }
 
 async fn get_server_properties(
@@ -825,7 +873,7 @@ async fn server_ws(
 
 async fn ws_loop(state: AppState, server_id: i64, mut socket: WebSocket) {
     let server = match db::get_server(&state.pool, server_id).await {
-        Ok(Some(v)) => v,
+        Ok(Some(v)) => decorate_details(&state.cfg, v),
         Ok(None) => {
             let _ = send_ws_event(
                 &mut socket,

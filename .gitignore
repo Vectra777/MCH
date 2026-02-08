@@ -2,3 +2,4 @@
 /data
 /crates/mch-web/dist
 /crates/mch-web/.trunk
+/.env

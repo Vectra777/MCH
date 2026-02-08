@@ -26,7 +26,7 @@ use crate::{
     config::AppConfig,
     db,
     error::{AppError, AppResult},
-    java, provisioning,
+    java, provisioning, server_props,
 };
 
 #[derive(Clone)]
@@ -44,6 +44,7 @@ struct RunningServer {
     stdin_tx: mpsc::Sender<String>,
     snapshot: Arc<Mutex<RuntimeSnapshot>>,
     pid: u32,
+    server_port: u16,
 }
 
 #[derive(Debug)]
@@ -117,6 +118,14 @@ impl Supervisor {
             return Err(AppError::Conflict("Server is already running".to_string()));
         }
 
+        let server_port = u16::try_from(server.server_port).map_err(|_| {
+            AppError::BadRequest(format!(
+                "Server {} has invalid port {}",
+                server.id, server.server_port
+            ))
+        })?;
+        self.validate_port_available(server.id, server_port)?;
+
         self.set_state_and_broadcast(server.id, ServerState::Starting, "starting")
             .await?;
 
@@ -128,6 +137,7 @@ impl Supervisor {
             std::fs::write(eula_path, "eula=true\n")
                 .map_err(|e| AppError::internal(format!("write eula failed: {e}")))?;
         }
+        server_props::ensure_server_port(PathBuf::from(&server.root_dir).as_path(), server_port)?;
 
         let java_cmd = if let Some(custom) = server
             .java_path
@@ -253,6 +263,7 @@ impl Supervisor {
             stdin_tx,
             snapshot: snapshot.clone(),
             pid,
+            server_port,
         };
         self.running.lock().insert(server.id, running.clone());
 
@@ -262,6 +273,26 @@ impl Supervisor {
         self.set_state_and_broadcast(server.id, ServerState::Running, "running")
             .await?;
         info!(server_id = server.id, "server started");
+        Ok(())
+    }
+
+    fn validate_port_available(&self, server_id: i64, server_port: u16) -> AppResult<()> {
+        if self
+            .running
+            .lock()
+            .iter()
+            .any(|(id, running)| *id != server_id && running.server_port == server_port)
+        {
+            return Err(AppError::Conflict(format!(
+                "Port {server_port} is already used by another managed server"
+            )));
+        }
+
+        if std::net::TcpListener::bind(("0.0.0.0", server_port)).is_err() {
+            return Err(AppError::Conflict(format!(
+                "Port {server_port} is already in use on this host"
+            )));
+        }
         Ok(())
     }
 

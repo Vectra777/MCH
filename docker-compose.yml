@@ -1,25 +1,43 @@
 services:
+  tailscale:
+    image: tailscale/tailscale:stable
+    container_name: mch-tailscale
+    hostname: ${TS_HOSTNAME:-mch}
+    restart: unless-stopped
+    entrypoint: ["/tailscale-entrypoint.sh"]
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY in .env}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SOCKET: /tmp/tailscaled.sock
+      TS_USERSPACE: "true"
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:---accept-routes --accept-dns=true}
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - ./docker/tailscale-entrypoint.sh:/tailscale-entrypoint.sh:ro,Z
+    ports:
+      - "127.0.0.1:3030:3030"
+
   mch:
     build:
       context: .
       dockerfile: Dockerfile
-      args:
-        WASM_BINDGEN_DISABLE_REF_TYPES: "1"
     image: mch:latest
     container_name: mch
+    depends_on:
+      - tailscale
+    network_mode: "service:tailscale"
     restart: unless-stopped
     user: "0:0"
     environment:
-      MCH_BIND: 0.0.0.0:3030
+      MCH_BIND: 127.0.0.1:3030
       MCH_DATA_DIR: /app/data
       MCH_WEB_DIST: /app/web-dist
+      MCH_PUBLIC_HOST: ${MCH_PUBLIC_HOST:-}
       MCH_JWT_SECRET: change-this-in-production
       RUST_LOG: mch=info,mchd=info
-    ports:
-      - "3030:3030"
-      - "25565-25585:25565-25585"
     volumes:
       - mch-data:/app/data
 
 volumes:
   mch-data:
+  tailscale-state:

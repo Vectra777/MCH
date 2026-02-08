@@ -5,9 +5,12 @@ pub struct AppConfig {
     pub bind_addr: String,
     pub data_dir: PathBuf,
     pub web_dist_dir: PathBuf,
+    pub public_host: Option<String>,
     pub jwt_secret: String,
     pub jwt_ttl_hours: i64,
     pub default_java_path: Option<String>,
+    pub server_port_start: u16,
+    pub server_port_end: u16,
 }
 
 impl AppConfig {
@@ -23,6 +26,10 @@ impl AppConfig {
             bind_addr: std::env::var("MCH_BIND").unwrap_or_else(|_| "127.0.0.1:3030".to_string()),
             data_dir,
             web_dist_dir,
+            public_host: std::env::var("MCH_PUBLIC_HOST")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
             jwt_secret: std::env::var("MCH_JWT_SECRET")
                 .unwrap_or_else(|_| "change-me-in-production-please".to_string()),
             jwt_ttl_hours: std::env::var("MCH_JWT_TTL_HOURS")
@@ -30,6 +37,14 @@ impl AppConfig {
                 .and_then(|v| v.parse::<i64>().ok())
                 .unwrap_or(24),
             default_java_path: std::env::var("MCH_DEFAULT_JAVA_PATH").ok(),
+            server_port_start: std::env::var("MCH_SERVER_PORT_START")
+                .ok()
+                .and_then(|v| v.parse::<u16>().ok())
+                .unwrap_or(25565),
+            server_port_end: std::env::var("MCH_SERVER_PORT_END")
+                .ok()
+                .and_then(|v| v.parse::<u16>().ok())
+                .unwrap_or(25665),
         }
     }
 
@@ -67,5 +82,11 @@ impl AppConfig {
         } else {
             self.data_dir.join(p)
         }
+    }
+
+    pub fn public_connect_addr(&self, server_port: u16) -> Option<String> {
+        self.public_host
+            .as_ref()
+            .map(|host| format!("{host}:{server_port}"))
     }
 }

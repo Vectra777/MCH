@@ -62,9 +62,12 @@ pub struct ServerSummary {
     pub name: String,
     pub server_type: ServerType,
     pub mc_version: String,
+    pub server_port: i64,
     pub loader: Option<LoaderKind>,
     pub loader_version: Option<String>,
     pub state: ServerState,
+    #[serde(default)]
+    pub public_connect_addr: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -74,6 +77,7 @@ pub struct ServerDetails {
     pub name: String,
     pub server_type: ServerType,
     pub mc_version: String,
+    pub server_port: i64,
     pub loader: Option<LoaderKind>,
     pub loader_version: Option<String>,
     pub java_path: Option<String>,
@@ -83,6 +87,8 @@ pub struct ServerDetails {
     pub eula_accepted: bool,
     pub root_dir: String,
     pub state: ServerState,
+    #[serde(default)]
+    pub public_connect_addr: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 

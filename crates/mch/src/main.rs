@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use mch_core::{CreateServerRequest, LoaderKind, ServerType};
-use mchd::{config::AppConfig, db, run_daemon};
+use mchd::{config::AppConfig, db, run_daemon, server_props};
 use sqlx::sqlite::SqlitePoolOptions;
 
 #[derive(Debug, Parser)]
@@ -127,7 +127,21 @@ async fn main() -> anyhow::Result<()> {
                 cfg.servers_dir()
                     .join(format!("{}-{}", slug, chrono::Utc::now().timestamp()));
             std::fs::create_dir_all(&root)?;
-            let server = db::insert_server(&pool, &req, &root.to_string_lossy()).await?;
+            let used = db::used_server_ports(&pool).await?;
+            let start = cfg.server_port_start.min(cfg.server_port_end);
+            let end = cfg.server_port_start.max(cfg.server_port_end);
+            let server_port = (start..=end)
+                .find(|port| !used.contains(port))
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no available server ports in range {start}-{end}; set MCH_SERVER_PORT_START/MCH_SERVER_PORT_END"
+                    )
+                })?;
+
+            server_props::ensure_server_port(&root, server_port)
+                .context("write server.properties")?;
+            let server =
+                db::insert_server(&pool, &req, &root.to_string_lossy(), server_port).await?;
             println!("Added server {} with id {}", server.name, server.id);
         }
     }

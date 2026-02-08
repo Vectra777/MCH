@@ -45,17 +45,49 @@
    - `cargo run -p mch -- run`
 4. Open `http://127.0.0.1:3030`.
 
-## Docker
-1. Build and start:
-   - `docker compose up -d --build`
-2. Open `http://127.0.0.1:3030`.
-3. Data persists in `./data` (mounted to `/app/data` in container).
-4. Stop:
+## Docker + Tailscale (Private Remote Access)
+1. Create `.env`:
+   - `cp .env.example .env`
+   - Set:
+     - `TS_AUTHKEY` (Tailscale auth key for this node)
+     - `MCH_JWT_SECRET` (long random string)
+     - `MCH_PUBLIC_HOST` (usually `<TS_HOSTNAME>.<tailnet>.ts.net`)
+2. Start Tailscale first:
+   - `docker compose up -d tailscale`
+   - `docker compose logs -f tailscale`
+   - Wait for `Serve started and running in the background`.
+3. Start `mch`:
+   - `docker compose up -d --force-recreate mch`
+4. Verify:
+   - `docker exec -it mch-tailscale tailscale status`
+   - `docker exec -it mch-tailscale tailscale serve status`
+5. Open dashboard:
+   - Tailnet URL from logs, for example: `https://mch.tail226263.ts.net/`
+6. Optional local-only access on host:
+   - `http://127.0.0.1:3030`
+7. Stop:
    - `docker compose down`
 
+Client access model:
+- This is private access over Tailscale (WireGuard overlay).
+- Any device that needs access must be logged into your Tailscale tailnet (or explicitly shared access).
+
 Notes:
-- Set a real secret: `MCH_JWT_SECRET`.
-- `docker-compose.yml` maps a default Minecraft port range `25565-25585`; adjust for your server count.
+- Dashboard is bound to `127.0.0.1` inside the shared network namespace and published privately via Tailscale (`tailscale serve https`).
+- Data persists in Docker volumes: `mch-data` and `tailscale-state`.
+- Server cards/details display `Public: <host>:<port>` using `MCH_PUBLIC_HOST` and auto-assigned per-server ports.
+- Port allocation range is configurable with `MCH_SERVER_PORT_START` and `MCH_SERVER_PORT_END` (defaults `25565..25665`).
+- Tailscale runs in userspace networking mode in Compose, so `/dev/net/tun` and kernel module access are not required.
+
+Common troubleshooting:
+- `can't open '/tailscale-entrypoint.sh': Permission denied` on Fedora/SELinux:
+  - ensure the compose mount uses `:Z` (already configured)
+  - run `sudo chcon -Rt svirt_sandbox_file_t ./docker` once if needed
+- `cannot join network namespace ... container is restarting`:
+  - tailscale container is unhealthy; fix tailscale first, then restart `mch`
+- `dial tcp 127.0.0.1:3030: connect: connection refused` from tailscale logs:
+  - restart `mch` after tailscale is healthy:
+    - `docker compose up -d --force-recreate mch`
 
 ## Notes
 - Configure `MCH_JWT_SECRET` in production.

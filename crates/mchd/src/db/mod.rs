@@ -7,7 +7,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
     Row, SqlitePool,
 };
-use std::str::FromStr;
+use std::{collections::HashSet, str::FromStr};
 
 use crate::{
     config::AppConfig,
@@ -156,7 +156,7 @@ fn parse_state(input: &str) -> AppResult<ServerState> {
 
 pub async fn list_servers(pool: &SqlitePool) -> AppResult<Vec<ServerSummary>> {
     let rows = sqlx::query(
-        "SELECT id, name, server_type, mc_version, loader, loader_version, state, created_at FROM servers ORDER BY id DESC",
+        "SELECT id, name, server_type, mc_version, server_port, loader, loader_version, state, created_at FROM servers ORDER BY id DESC",
     )
     .fetch_all(pool)
     .await
@@ -169,9 +169,11 @@ pub async fn list_servers(pool: &SqlitePool) -> AppResult<Vec<ServerSummary>> {
                 name: r.get("name"),
                 server_type: parse_server_type(r.get::<String, _>("server_type").as_str())?,
                 mc_version: r.get("mc_version"),
+                server_port: r.get("server_port"),
                 loader: parse_loader(r.get("loader"))?,
                 loader_version: r.get("loader_version"),
                 state: parse_state(r.get::<String, _>("state").as_str())?,
+                public_connect_addr: None,
                 created_at: r.get("created_at"),
             })
         })
@@ -182,14 +184,16 @@ pub async fn insert_server(
     pool: &SqlitePool,
     req: &mch_core::CreateServerRequest,
     root_dir: &str,
+    server_port: u16,
 ) -> AppResult<ServerDetails> {
     let now = Utc::now();
     let result = sqlx::query(
-        "INSERT INTO servers (name, server_type, mc_version, loader, loader_version, java_path, min_mem_mb, max_mem_mb, jvm_args, eula_accepted, root_dir, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'stopped', ?)",
+        "INSERT INTO servers (name, server_type, mc_version, server_port, loader, loader_version, java_path, min_mem_mb, max_mem_mb, jvm_args, eula_accepted, root_dir, state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'stopped', ?)",
     )
     .bind(req.name.trim())
     .bind(req.server_type.to_string())
     .bind(&req.mc_version)
+    .bind(i64::from(server_port))
     .bind(req.loader.map(|l| l.to_string()))
     .bind(req.loader_version.clone())
     .bind(req.java_path.clone())
@@ -201,7 +205,14 @@ pub async fn insert_server(
     .bind(now)
     .execute(pool)
     .await
-    .map_err(AppError::internal)?;
+    .map_err(|e| {
+        let text = e.to_string();
+        if text.contains("servers.server_port") || text.contains("idx_servers_server_port") {
+            AppError::Conflict("Server port is already assigned".to_string())
+        } else {
+            AppError::internal(e)
+        }
+    })?;
 
     let id = result.last_insert_rowid();
     get_server(pool, id).await?.ok_or(AppError::NotFound)
@@ -240,7 +251,7 @@ pub async fn update_server(
 }
 
 pub async fn get_server(pool: &SqlitePool, id: i64) -> AppResult<Option<ServerDetails>> {
-    let row = sqlx::query("SELECT id, name, server_type, mc_version, loader, loader_version, java_path, min_mem_mb, max_mem_mb, jvm_args, eula_accepted, root_dir, state, created_at FROM servers WHERE id = ?")
+    let row = sqlx::query("SELECT id, name, server_type, mc_version, server_port, loader, loader_version, java_path, min_mem_mb, max_mem_mb, jvm_args, eula_accepted, root_dir, state, created_at FROM servers WHERE id = ?")
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -252,6 +263,7 @@ pub async fn get_server(pool: &SqlitePool, id: i64) -> AppResult<Option<ServerDe
             name: r.get("name"),
             server_type: parse_server_type(r.get::<String, _>("server_type").as_str())?,
             mc_version: r.get("mc_version"),
+            server_port: r.get("server_port"),
             loader: parse_loader(r.get("loader"))?,
             loader_version: r.get("loader_version"),
             java_path: r.get("java_path"),
@@ -261,10 +273,27 @@ pub async fn get_server(pool: &SqlitePool, id: i64) -> AppResult<Option<ServerDe
             eula_accepted: r.get("eula_accepted"),
             root_dir: r.get("root_dir"),
             state: parse_state(r.get::<String, _>("state").as_str())?,
+            public_connect_addr: None,
             created_at: r.get("created_at"),
         })
     })
     .transpose()
+}
+
+pub async fn used_server_ports(pool: &SqlitePool) -> AppResult<HashSet<u16>> {
+    let rows = sqlx::query("SELECT server_port FROM servers")
+        .fetch_all(pool)
+        .await
+        .map_err(AppError::internal)?;
+
+    let mut out = HashSet::new();
+    for row in rows {
+        let port: i64 = row.get("server_port");
+        if let Ok(port) = u16::try_from(port) {
+            out.insert(port);
+        }
+    }
+    Ok(out)
 }
 
 pub async fn delete_server(pool: &SqlitePool, id: i64) -> AppResult<bool> {

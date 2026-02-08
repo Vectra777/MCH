@@ -36,6 +36,13 @@ Base path: `/api`
 - `POST /servers/{id}/restore/{name}`
 - `GET /audit`
 
+## Server Porting and Connect Address
+- `POST /servers` auto-assigns `server_port` from `MCH_SERVER_PORT_START..MCH_SERVER_PORT_END` (default `25565..25665`).
+- `GET /servers` and `GET /servers/{id}` include:
+  - `server_port`: numeric Minecraft port assigned to the server.
+  - `public_connect_addr`: optional `<host>:<port>` computed from `MCH_PUBLIC_HOST` + `server_port`.
+- `POST /servers/{id}/start` validates that `server_port` is free on host and rejects conflicts with HTTP `409`.
+
 ## WebSocket Message Types
 Envelope: `WsServerEvent` (`type` + `payload`)
 - `console_line`

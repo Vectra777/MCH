@@ -373,9 +373,11 @@ fn DashboardPage(
                             name: server.name,
                             server_type: server.server_type,
                             mc_version: server.mc_version,
+                            server_port: server.server_port,
                             loader: server.loader,
                             loader_version: server.loader_version,
                             state: server.state,
+                            public_connect_addr: server.public_connect_addr,
                             created_at: server.created_at,
                         },
                     );
@@ -413,7 +415,8 @@ fn DashboardPage(
                             view! {
                                 <button class="list-item" on:click=move |_| route.set(Route::Server(s.id))>
                                     <strong>{s.name}</strong>
-                                    <span>{format!("{} {}", s.server_type, s.mc_version)}</span>
+                                    <span>{format!("{} {} | port {}", s.server_type, s.mc_version, s.server_port)}</span>
+                                    <span class="muted">{format!("Public: {}", s.public_connect_addr.clone().unwrap_or_else(|| "-".to_string()))}</span>
                                     <span class="pill">{format!("{:?}", s.state)}</span>
                                 </button>
                             }
@@ -676,7 +679,11 @@ fn ServerPage(
                         let mem = last.as_ref().and_then(|m| m.mem_used_mb).unwrap_or(0);
                         view! {
                             <div class="stats-row">
-                                <div><strong>{s.name}</strong><div class="muted">{format!("{} {}", s.server_type, s.mc_version)}</div></div>
+                                <div>
+                                    <strong>{s.name}</strong>
+                                    <div class="muted">{format!("{} {} | port {}", s.server_type, s.mc_version, s.server_port)}</div>
+                                    <div class="muted">{format!("Public: {}", s.public_connect_addr.clone().unwrap_or_else(|| "-".to_string()))}</div>
+                                </div>
                                 <div><span class="pill">{format!("{:?}", s.state)}</span></div>
                                 <div>{format!("Players: {}", last.as_ref().and_then(|m| m.players).unwrap_or(0))}</div>
                                 <div>{format!("CPU: {:.1}%", last.as_ref().and_then(|m| m.cpu_pct).unwrap_or(0.0))}</div>
